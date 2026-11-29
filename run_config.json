@@ -1,3 +1,14 @@
 {
-  "retryIntervalMinutes": 60
+  // Minutes between runs (when using `npm run schedule`).
+  "retryIntervalMinutes": 40,
+
+  // How listings are ordered. Options:
+  //   "newest"     - most recently listed first (default)
+  //   "oldest"     - oldest listed first
+  //   "price_low"  - lowest price first
+  //   "price_high" - highest price first
+  //   "nearest"    - closest to the search location first
+  //   "furthest"   - furthest from the search location first
+  //   "best_match" - Facebook's default "Suggested" order
+  "sort": "newest"
 }

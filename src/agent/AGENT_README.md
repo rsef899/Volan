@@ -14,7 +14,7 @@ Platform: macOS, zsh.
 - `src/agent/run-searches.ts` runs every search once with `--once`, filters the
   results, and posts only NEW matches to Discord. Posted listing IDs are stored
   in `data/seen.json`.
-- `src/agent/run-once.sh` loads `.env` and runs the script once.
+- `run-once.sh` loads `.env` and runs the script once.
 - A launchd job (`src/agent/com.volan.searches.plist`) runs
   `run-once.sh` every 14400 seconds (4 hours). A missed run (Mac asleep) runs
   once on wake.
@@ -36,7 +36,7 @@ Platform: macOS, zsh.
 
 ```zsh
 cd <project dir>
-chmod +x src/agent/run-once.sh
+chmod +x run-once.sh
 cp src/agent/com.volan.searches.plist ~/Library/LaunchAgents/
 launchctl unload ~/Library/LaunchAgents/com.volan.searches.plist 2>/dev/null
 launchctl load ~/Library/LaunchAgents/com.volan.searches.plist
@@ -60,7 +60,7 @@ Success looks like, per search: `[<name>] 24 found, N new matches`.
 | `No c_user cookie found` | Facebook not logged in in Chrome. Stop and tell the user. |
 | `DISCORD_WEBHOOK_URL is not set` | `.env` missing or empty. Stop and tell the user. |
 | `Discord returned 404` / `401` | Webhook deleted or invalid. Stop and tell the user. |
-| `0 found` on every search twice in a row | Facebook session or query problem. Run `npm run build` in `src/`, rerun once with `./src/agent/run-once.sh`, and if still 0, tell the user. |
+| `0 found` on every search twice in a row | Facebook session or query problem. Run `npm run build` in `src/`, rerun once with `./run-once.sh`, and if still 0, tell the user. |
 | `failed:` for a single search | Check that search's entry in `searches.json`. |
 
 ## Change settings
@@ -88,7 +88,7 @@ Success looks like, per search: `[<name>] 24 found, N new matches`.
 ## Manual one-off run
 
 ```zsh
-cd <project dir> && ./src/agent/run-once.sh
+cd <project dir> && ./run-once.sh
 ```
 
 ## Stop

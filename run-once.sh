@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Wrapper used by launchd: loads .env, then runs all searches once.
 # caffeinate -i keeps the Mac from idle-sleeping until the run finishes.
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")" || exit 1
 
 if [ -f .env ]; then
   set -a

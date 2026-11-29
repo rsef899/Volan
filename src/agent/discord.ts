@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { MarketplaceListing } from "../mcp/src/facebook/types.js";
 
 export interface DiscordItem {
@@ -17,8 +20,119 @@ export function getWebhookUrl(): string {
   return raw;
 }
 
+const THREADS_FILE = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "data",
+  "threads.json",
+);
+
+function loadThreads(): Record<string, string> {
+  try {
+    return JSON.parse(fs.readFileSync(THREADS_FILE, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveThreads(t: Record<string, string>) {
+  fs.mkdirSync(path.dirname(THREADS_FILE), { recursive: true });
+  fs.writeFileSync(THREADS_FILE, JSON.stringify(t, null, 2));
+}
+
+/**
+ * Posts listings into one thread per search. The thread is created on first
+ * use (requires the webhook to belong to a Forum channel) and its id is cached
+ * in data/threads.json. If the cached thread was deleted, a new one is made.
+ */
+export function getThreadId(searchName: string): string | undefined {
+  return loadThreads()[searchName];
+}
+
+/** Optional second webhook (another channel) for run summaries. */
+export function getNotiWebhookUrl(): string | null {
+  const raw = process.env.DISCORD_NOTI_WEBHOOK_URL;
+  if (!raw || raw.includes("REPLACE_ME")) return null;
+  const u = new URL(raw);
+  if (u.protocol !== "https:" || !u.hostname.endsWith("discord.com")) {
+    throw new Error("DISCORD_NOTI_WEBHOOK_URL must be an https discord.com webhook URL");
+  }
+  return raw;
+}
+
+let guildIdCache: string | null | undefined;
+
+/** Guild id of the listings webhook, needed to build thread links. */
+async function getGuildId(): Promise<string | null> {
+  if (guildIdCache !== undefined) return guildIdCache;
+  try {
+    const res = await fetch(getWebhookUrl());
+    const j = (await res.json()) as { guild_id?: string };
+    guildIdCache = j.guild_id ?? null;
+  } catch {
+    guildIdCache = null;
+  }
+  return guildIdCache;
+}
+
+export interface SearchSummary {
+  name: string;
+  found: number;
+  newMatches: number;
+  failed?: boolean;
+}
+
+/** Posts one concise run summary to the notification channel (if configured). */
+export async function postSummary(summaries: SearchSummary[], sortLabel: string) {
+  const webhook = getNotiWebhookUrl();
+  if (!webhook) {
+    console.log("Summary skipped: DISCORD_NOTI_WEBHOOK_URL is not set in .env");
+    return;
+  }
+  const guildId = await getGuildId();
+  const threads = loadThreads();
+
+  const lines = summaries.map((s) => {
+    const tid = threads[s.name];
+    const label = guildId && tid ? `[${s.name}](https://discord.com/channels/${guildId}/${tid})` : s.name;
+    return s.failed
+      ? `⚠️ ${label} - failed`
+      : `${label} - **${s.found}** found, **${s.newMatches}** new`;
+  });
+  const totalFound = summaries.reduce((a, s) => a + s.found, 0);
+  const totalNew = summaries.reduce((a, s) => a + s.newMatches, 0);
+
+  const res = await fetch(webhook, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      embeds: [
+        {
+          title: `Search run complete: ${totalNew} new`,
+          description: lines.join("\n").slice(0, 4000),
+          footer: {
+            text: `${summaries.length} searches · ${totalFound} listings found · sort: ${sortLabel}`,
+          },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`Summary webhook returned ${res.status} ${res.statusText}`);
+}
+
+/** "Posted <date> (relative)" using Discord timestamps, or "" if unknown. */
+function postedLine(iso?: string): string {
+  const ms = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return "";
+  const t = Math.floor(ms / 1000);
+  return `Posted <t:${t}:D> (<t:${t}:R>)`;
+}
+
 export async function postToDiscord(searchName: string, items: DiscordItem[]) {
   const webhook = getWebhookUrl();
+  const threads = loadThreads();
   const embeds = items.map(({ l, year, km }) => ({
     title: (l.title || "Listing").slice(0, 256),
     url: l.url,
@@ -28,6 +142,7 @@ export async function postToDiscord(searchName: string, items: DiscordItem[]) {
         .filter(Boolean)
         .join(" · "),
       l.location,
+      postedLine(l.postedDate),
     ]
       .filter(Boolean)
       .join("\n"),
@@ -37,12 +152,39 @@ export async function postToDiscord(searchName: string, items: DiscordItem[]) {
 
   // Discord allows max 10 embeds per message
   for (let i = 0; i < embeds.length; i += 10) {
-    const res = await fetch(webhook, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ embeds: embeds.slice(i, i + 10) }),
-    });
-    if (!res.ok) throw new Error(`Discord returned ${res.status} ${res.statusText}`);
+    const batch = embeds.slice(i, i + 10);
+    const send = (threadId?: string) => {
+      const u = new URL(webhook);
+      u.searchParams.set("wait", "true");
+      if (threadId) u.searchParams.set("thread_id", threadId);
+      return fetch(u, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          threadId
+            ? { embeds: batch }
+            : { embeds: batch, thread_name: searchName.slice(0, 100) },
+        ),
+      });
+    };
+
+    let res = await send(threads[searchName]);
+    if (res.status === 404 && threads[searchName]) {
+      // Thread was deleted: create a fresh one.
+      delete threads[searchName];
+      res = await send();
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(`Discord returned ${res.status} ${res.statusText} ${detail}`.trim());
+    }
+    if (!threads[searchName]) {
+      const msg = (await res.json()) as { channel_id?: string };
+      if (msg.channel_id) {
+        threads[searchName] = msg.channel_id;
+        saveThreads(threads);
+      }
+    }
     if (i + 10 < embeds.length) await new Promise((r) => setTimeout(r, 1000));
   }
 }

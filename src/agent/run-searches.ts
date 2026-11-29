@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FacebookClient } from "../mcp/src/facebook/client.js";
 import type { MarketplaceListing } from "../mcp/src/facebook/types.js";
-import { getWebhookUrl, postToDiscord } from "./discord.js";
+import { getWebhookUrl, postSummary, postToDiscord, type SearchSummary } from "./discord.js";
 
 interface SearchDef {
   name: string;
@@ -62,14 +62,41 @@ const args = process.argv.slice(2);
 const once = args.includes("--once");
 const CONFIG_FILE = path.join(ROOT, "run_config.json");
 
-function loadConfig(): { retryIntervalMinutes: number } {
-  let cfg: Partial<{ retryIntervalMinutes: number }> = {};
+// Friendly sort names (run_config.json "sort") -> Facebook sort values.
+const SORT_OPTIONS: Record<string, string | undefined> = {
+  newest: "CREATION_TIME_DESCEND",
+  oldest: "CREATION_TIME_ASCEND",
+  price_low: "PRICE_ASCEND",
+  price_high: "PRICE_DESCEND",
+  nearest: "DISTANCE_ASCEND",
+  furthest: "DISTANCE_DESCEND",
+  best_match: undefined, // Facebook's default "Suggested" order
+};
+
+interface RunConfig {
+  retryIntervalMinutes: number;
+  sort: string;
+}
+
+function loadConfig(): RunConfig {
+  let cfg: Partial<RunConfig> = {};
   try {
-    cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+    // run_config.json allows // comment lines
+    const raw = fs
+      .readFileSync(CONFIG_FILE, "utf8")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    cfg = JSON.parse(raw);
   } catch {
     // fall back to defaults
   }
-  return { retryIntervalMinutes: cfg.retryIntervalMinutes ?? 300 };
+  let sort = String(cfg.sort ?? "newest").toLowerCase();
+  if (!(sort in SORT_OPTIONS)) {
+    console.warn(`Unknown sort "${sort}" in run_config.json, using "newest".`);
+    sort = "newest";
+  }
+  return { retryIntervalMinutes: cfg.retryIntervalMinutes ?? 300, sort };
 }
 
 // Interval comes from run_config.json; --every <hours> overrides it.
@@ -205,7 +232,9 @@ async function runOnce() {
   console.log(`\n[${stamp}] Running searches...`);
   const searches = loadSearches();
   const seen = loadSeen();
-
+  const sort = loadConfig().sort;
+  const summaries: SearchSummary[] = [];
+  console.log(`Sort: ${sort}`);
   console.log(`Loaded ${searches.length} searches, webhook OK.`);
 
   let idx = 0;
@@ -223,6 +252,7 @@ async function runOnce() {
         maxPrice: s.maxPrice,
         category: s.category,
         limit: s.limit ?? 24,
+        sortBy: SORT_OPTIONS[sort],
       });
 
       const already = new Set(seen[s.name] ?? []);
@@ -249,10 +279,18 @@ async function runOnce() {
       // seller edits the description.
       seen[s.name] = [...already];
       saveSeen(seen);
+      summaries.push({ name: s.name, found: result.listings.length, newMatches: fresh.length });
     } catch (err) {
       console.error(`[${s.name}] failed:`, err instanceof Error ? err.message : err);
+      summaries.push({ name: s.name, found: 0, newMatches: 0, failed: true });
       client.clearSession();
     }
+  }
+
+  try {
+    await postSummary(summaries, sort);
+  } catch (err) {
+    console.error("Summary post failed:", err instanceof Error ? err.message : err);
   }
 }
 

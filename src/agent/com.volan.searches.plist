@@ -7,13 +7,13 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
-    <string>__PROJECT_DIR__/src/agent/run-once.sh</string>
+    <string>__PROJECT_DIR__/run-once.sh</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
-  <!-- 3600 s = 1 hours. If the Mac was asleep, the job runs on wake. -->
+  <!-- 2400 s = 40 minutes. If the Mac was asleep, the job runs on wake. -->
   <key>StartInterval</key>
-  <integer>3600</integer>
+  <integer>2400</integer>
   <key>StandardOutPath</key>
   <string>/tmp/volan.log</string>
   <key>StandardErrorPath</key>

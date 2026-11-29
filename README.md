@@ -24,8 +24,8 @@ Searches, posts new matches, waits, repeats. `Ctrl+C` stops it.
 
 ## Run in the background
 ```
-./src/agent/install-launchd.sh          # start (every 4h, survives closing the terminal)
-./src/agent/install-launchd.sh remove   # stop
+./install-launchd.sh          # start (every 4h, survives closing the terminal)
+./install-launchd.sh remove   # stop
 ```
 Don't run both at once. Log: `/tmp/volan.log`
 
