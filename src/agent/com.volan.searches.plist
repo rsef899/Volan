@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.volan.searches</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>__PROJECT_DIR__/src/agent/run-once.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- 14400 s = 4 hours. If the Mac was asleep, the job runs on wake. -->
+  <key>StartInterval</key>
+  <integer>14400</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/volan.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/volan.log</string>
+</dict>
+</plist>

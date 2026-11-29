@@ -1,0 +1,16 @@
+# secrets / personal (keep these in .env)
+.env
+.env.*
+!.env.example
+
+# runtime state
+data/
+*.log
+captured-queries.json
+
+# tooling
+node_modules/
+dist/
+.vscode/
+.DS_Store
+*.db

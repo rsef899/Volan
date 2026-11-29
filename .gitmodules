@@ -1,0 +1,3 @@
+[submodule "src/mcp"]
+	path = src/mcp
+	url = git@github.com:rsef899/Facebook-marketplace-mac-fork-1.git
