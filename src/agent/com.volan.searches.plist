@@ -11,9 +11,9 @@
   </array>
   <key>RunAtLoad</key>
   <true/>
-  <!-- 14400 s = 4 hours. If the Mac was asleep, the job runs on wake. -->
+  <!-- 3600 s = 1 hours. If the Mac was asleep, the job runs on wake. -->
   <key>StartInterval</key>
-  <integer>14400</integer>
+  <integer>3600</integer>
   <key>StandardOutPath</key>
   <string>/tmp/volan.log</string>
   <key>StandardErrorPath</key>
