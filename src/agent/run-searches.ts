@@ -16,9 +16,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { FacebookClient } from "../mcp/src/facebook/client.js";
+import { FacebookClient, SessionInvalidError } from "../mcp/src/facebook/client.js";
 import type { MarketplaceListing } from "../mcp/src/facebook/types.js";
-import { getWebhookUrl, postSummary, postToDiscord, ensureThreads, type SearchSummary } from "./discord.js";
+import { getWebhookUrl, postSummary, postToDiscord, postAlert, ensureThreads, type SearchSummary } from "./discord.js";
 import { debug } from "../mcp/src/utils/debug-log.js";
 
 process.on("unhandledRejection", (r) => debug.error("process", "unhandledRejection", r));
@@ -225,6 +225,7 @@ function passes(
 
 let lastSearchAt = Date.now();
 let currentStatus = "starting";
+let warnedCacheUse = false;
 
 // Heartbeat: proves the script is alive, once per minute.
 const heartbeat = setInterval(() => {
@@ -242,6 +243,7 @@ async function runOnce() {
   const seen = loadSeen();
   const sort = loadConfig().sort;
   const summaries: SearchSummary[] = [];
+  let sessionInvalid: string | null = null;
   console.log(`Sort: ${sort}`);
   console.log(`Loaded ${searches.length} searches, webhook OK.`);
   debug.info("run", "run started", { searches: searches.length, sort });
@@ -267,12 +269,77 @@ async function runOnce() {
 
       const already = new Set(seen[s.name] ?? []);
       const fresh: Array<{ l: MarketplaceListing; year: number | null; km: number | null }> = [];
+      const rejectReasons: Record<string, number> = {};
+      let alreadySeen = 0;
+      let noDescription = 0;
 
       for (const l of result.listings) {
-        if (already.has(l.id)) continue;
+        const isSeen = already.has(l.id);
         const v = passes(s, l);
-        if (v.ok) fresh.push({ l, year: v.year, km: v.km });
+        if (!l.description) noDescription++;
+
+        // Per-listing decision, logged for every listing (seen or not) so filters can be audited.
+        debug.debug("filter", "listing evaluated", {
+          search: s.name,
+          id: l.id,
+          title: (l.title ?? "").slice(0, 80),
+          price: l.price,
+          location: l.location,
+          postedDate: l.postedDate || null,
+          year: v.year,
+          odometerKm: v.km,
+          hasDescription: !!l.description,
+          descriptionLength: l.description?.length ?? 0,
+          alreadySeen: isSeen,
+          passed: v.ok,
+          reason: v.reason ?? null,
+          limits: {
+            minYear: s.minYear,
+            maxYear: s.maxYear,
+            maxOdometerKm: s.maxOdometerKm,
+            includeUnknownOdometer: !!s.includeUnknownOdometer,
+            includeUnknownYear: !!s.includeUnknownYear,
+          },
+        });
+
+        if (isSeen) {
+          alreadySeen++;
+          continue;
+        }
+        if (v.ok) {
+          fresh.push({ l, year: v.year, km: v.km });
+        } else {
+          // Group reasons like "year 2003" / "odometer 150000" into a category.
+          const key = (v.reason ?? "unknown").replace(/\s[\d,]+$/, "");
+          rejectReasons[key] = (rejectReasons[key] ?? 0) + 1;
+        }
       }
+
+      // Sort check: with "newest" sort, posted dates should be non-increasing down the page.
+      const times = result.listings
+        .map((l) => Date.parse(l.postedDate))
+        .filter((t) => Number.isFinite(t));
+      let outOfOrder = 0;
+      for (let i = 1; i < times.length; i++) if (times[i] > times[i - 1]) outOfOrder++;
+      debug.debug("filter", "sort order check", {
+        search: s.name,
+        sort,
+        withDate: times.length,
+        withoutDate: result.listings.length - times.length,
+        outOfOrder,
+        newest: times.length ? new Date(Math.max(...times)).toISOString() : null,
+        oldest: times.length ? new Date(Math.min(...times)).toISOString() : null,
+      });
+
+      debug.debug("filter", "search filter summary", {
+        search: s.name,
+        fetched: result.listings.length,
+        alreadySeen,
+        newlyEvaluated: result.listings.length - alreadySeen,
+        passed: fresh.length,
+        rejected: rejectReasons,
+        withoutDescription: noDescription,
+      });
 
       console.log(
         `[${s.name}] ${result.listings.length} found, ${fresh.length} new matches`
@@ -301,9 +368,42 @@ async function runOnce() {
         error: err instanceof Error ? err.message : String(err),
       });
       client.clearSession();
+
+      // Login is dead: every remaining search would fail the same way. Stop and alert once.
+      if (err instanceof SessionInvalidError) {
+        sessionInvalid = err.message;
+        debug.error("run", "session invalid, aborting remaining searches", err, {
+          remaining: searches.length - idx,
+          cookieSource: client.cookieSource,
+        });
+        for (const rest of searches.slice(idx)) {
+          summaries.push({ name: rest.name, found: 0, newMatches: 0, failed: true, error: "skipped: session invalid" });
+        }
+        break;
+      }
     }
   }
 
+  if (sessionInvalid) {
+    await postAlert(
+      "Facebook login expired",
+      `${sessionInvalid}\n\nOpen Chrome, log into facebook.com, then the next run will recover automatically.`
+    );
+  } else if (client.cookieSource === "cache") {
+    debug.warn("run", "run used cached cookies; cache is not being refreshed", {
+      chromeError: client.lastChromeError,
+    });
+    if (!warnedCacheUse) {
+      warnedCacheUse = true;
+      await postAlert(
+        "Using cached Facebook cookies",
+        `Chrome cookies could not be read (${client.lastChromeError ?? "unknown"}), so the cache is not being refreshed and will eventually expire. Approve the Keychain prompt ("Always Allow").`,
+        "warn"
+      );
+    }
+  } else if (client.cookieSource === "chrome") {
+    warnedCacheUse = false;
+  }
   try {
     await postSummary(summaries, sort);
     debug.info("run", "run finished", {

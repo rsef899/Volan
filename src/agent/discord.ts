@@ -159,6 +159,36 @@ export async function postSummary(summaries: SearchSummary[], sortLabel: string)
   if (!res.ok) throw new Error(`Summary webhook returned ${res.status} ${res.statusText}`);
 }
 
+/** Posts a short alert to the notification channel (falls back to console). Never throws. */
+export async function postAlert(title: string, description: string, level: "error" | "warn" = "error") {
+  console.error(`[alert] ${title}: ${description}`);
+  try {
+    const webhook = getNotiWebhookUrl();
+    if (!webhook) {
+      debug.warn("discord", "alert not posted: DISCORD_NOTI_WEBHOOK_URL not set", { title });
+      return;
+    }
+    const res = await fetch(webhook, {
+      method: "POST",
+      signal: AbortSignal.timeout(30_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        embeds: [
+          {
+            title,
+            description: description.slice(0, 4000),
+            color: level === "error" ? 0xe74c3c : 0xf1c40f,
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      }),
+    });
+    debug.info("discord", "alert posted", { title, status: res.status });
+  } catch (err) {
+    debug.error("discord", "alert post failed", err, { title });
+  }
+}
+
 /** "Posted <date> (relative)" using Discord timestamps, or "" if unknown. */
 function postedLine(iso?: string): string {
   const ms = iso ? Date.parse(iso) : NaN;
