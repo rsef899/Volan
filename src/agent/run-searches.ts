@@ -18,7 +18,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FacebookClient } from "../mcp/src/facebook/client.js";
 import type { MarketplaceListing } from "../mcp/src/facebook/types.js";
-import { getWebhookUrl, postSummary, postToDiscord, type SearchSummary } from "./discord.js";
+import { getWebhookUrl, postSummary, postToDiscord, ensureThreads, type SearchSummary } from "./discord.js";
+import { debug } from "../mcp/src/utils/debug-log.js";
+
+process.on("unhandledRejection", (r) => debug.error("process", "unhandledRejection", r));
+process.on("uncaughtException", (e) => {
+  debug.error("process", "uncaughtException", e);
+  process.exit(1);
+});
 
 interface SearchDef {
   name: string;
@@ -51,6 +58,7 @@ try {
 // Quitting (Ctrl+C, closing the terminal, kill) stops everything.
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(sig, () => {
+    debug.warn("process", `received ${sig}, shutting down`);
     console.log(`\nReceived ${sig}, shutting down.`);
     process.kill(process.pid, "SIGKILL"); // hard stop, nothing waits on in-flight requests
   });
@@ -236,6 +244,8 @@ async function runOnce() {
   const summaries: SearchSummary[] = [];
   console.log(`Sort: ${sort}`);
   console.log(`Loaded ${searches.length} searches, webhook OK.`);
+  debug.info("run", "run started", { searches: searches.length, sort });
+  await ensureThreads(searches.map((s) => s.name));
 
   let idx = 0;
   for (const s of searches) {
@@ -282,14 +292,26 @@ async function runOnce() {
       summaries.push({ name: s.name, found: result.listings.length, newMatches: fresh.length });
     } catch (err) {
       console.error(`[${s.name}] failed:`, err instanceof Error ? err.message : err);
-      summaries.push({ name: s.name, found: 0, newMatches: 0, failed: true });
+      debug.error("run", `search failed: ${s.name}`, err, { query: s.query });
+      summaries.push({
+        name: s.name,
+        found: 0,
+        newMatches: 0,
+        failed: true,
+        error: err instanceof Error ? err.message : String(err),
+      });
       client.clearSession();
     }
   }
 
   try {
     await postSummary(summaries, sort);
+    debug.info("run", "run finished", {
+      failed: summaries.filter((s) => s.failed).length,
+      total: summaries.length,
+    });
   } catch (err) {
+    debug.error("run", "summary post failed", err);
     console.error("Summary post failed:", err instanceof Error ? err.message : err);
   }
 }
@@ -300,6 +322,7 @@ async function main() {
     try {
       await runOnce();
     } catch (e) {
+      debug.error("run", "run crashed", e);
       console.error("Run failed:", e);
     }
     if (once) return;

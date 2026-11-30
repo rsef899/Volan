@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MarketplaceListing } from "../mcp/src/facebook/types.js";
+import { debug } from "../mcp/src/utils/debug-log.js";
 
 export interface DiscordItem {
   l: MarketplaceListing;
@@ -81,6 +82,41 @@ export interface SearchSummary {
   found: number;
   newMatches: number;
   failed?: boolean;
+  error?: string;
+}
+
+/**
+ * Makes sure every search has a thread (so summary links always work).
+ * Threads are normally created on first post; for searches that have never
+ * had a match we post a small placeholder message to create one.
+ */
+export async function ensureThreads(names: string[]) {
+  const threads = loadThreads();
+  for (const name of names) {
+    if (threads[name]) continue;
+    try {
+      const u = new URL(getWebhookUrl());
+      u.searchParams.set("wait", "true");
+      const res = await fetch(u, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_name: name.slice(0, 100),
+          content: `Thread for \`${name}\` - new matches will appear here.`,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText} ${await res.text().catch(() => "")}`);
+      const msg = (await res.json()) as { channel_id?: string };
+      if (msg.channel_id) {
+        threads[name] = msg.channel_id;
+        saveThreads(threads);
+        debug.info("discord", "created thread", { name, threadId: msg.channel_id });
+      }
+    } catch (err) {
+      debug.error("discord", "failed to create thread", err, { name });
+    }
+  }
 }
 
 /** Posts one concise run summary to the notification channel (if configured). */
@@ -97,7 +133,7 @@ export async function postSummary(summaries: SearchSummary[], sortLabel: string)
     const tid = threads[s.name];
     const label = guildId && tid ? `[${s.name}](https://discord.com/channels/${guildId}/${tid})` : s.name;
     return s.failed
-      ? `⚠️ ${label} - failed`
+      ? `⚠️ ${label} - failed${s.error ? `: ${s.error.slice(0, 120)}` : ""}`
       : `${label} - **${s.found}** found, **${s.newMatches}** new`;
   });
   const totalFound = summaries.reduce((a, s) => a + s.found, 0);
@@ -105,6 +141,7 @@ export async function postSummary(summaries: SearchSummary[], sortLabel: string)
 
   const res = await fetch(webhook, {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       embeds: [
@@ -159,6 +196,7 @@ export async function postToDiscord(searchName: string, items: DiscordItem[]) {
       if (threadId) u.searchParams.set("thread_id", threadId);
       return fetch(u, {
         method: "POST",
+        signal: AbortSignal.timeout(30_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
           threadId
